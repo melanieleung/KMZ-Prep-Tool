@@ -1,0 +1,119 @@
+# Loads in the necessary packages and output GDB file path
+import arcpy
+import os
+
+arcpy.env.overwriteOutput = True
+arcpy.addOutputsToMap = True
+
+Subsegment= arcpy.GetParameterAsText(0)
+InputLayer= arcpy.GetParameter(1)
+BufferSymbology= r"\\na.aecomnet.com\lfs\AMER\SanDiego-USSDG1\DCS\GIS\Projects\60736282_CVIN\01_data\09_Style_Lyr\CVIN_AvoidanceKMZ_Buffer.lyrx"
+AvoidanceAreaNumbers= arcpy.GetParameterAsText(3)
+BufferDistance= arcpy.GetParameterAsText(4)
+OutputAGOLFeatures= arcpy.GetParameter(6)
+
+out_gdb_path=r"\\na.aecomnet.com\lfs\AMER\SanDiego-USSDG1\DCS\GIS\Projects\60736282_CVIN\05_export\Avoidance KMZs\KMZ Export.gdb"
+
+aprx = arcpy.mp.ArcGISProject("CURRENT")
+m = aprx.activeMap
+
+# This will export AGOL feature layers in the map to GDB format. Make your selection first of the features you want
+for layer in InputLayer:
+    layer.name
+    
+    # Builds  clean feature class name for output (replaces special characters with underscore)
+    clean_name = arcpy.ValidateTableName(layer.name, out_gdb_path)
+    output_path = f"{out_gdb_path}\\Seg{Subsegment}_{clean_name}"
+    
+    # Export features
+    with arcpy.EnvManager(maintainAttachments="NOT_MAINTAIN_ATTACHEMENTS", qualifiedFieldNames="QUALIFIED"):
+        arcpy.conversion.ExportFeatures(
+            in_features=layer,
+            out_features=output_path,
+            where_clause="",
+            use_field_alias_as_name="NOT_USE_ALIAS",
+            sort_field=None)
+
+    output_layers = m.addDataFromPath(output_path)
+
+                
+### Buffer tool ###
+buffer_input = f"Seg{Subsegment}_Aquatic_Avoidance_Areas"
+output_buffer_folder = r"\\na.aecomnet.com\lfs\AMER\SanDiego-USSDG1\DCS\GIS\Projects\60736282_CVIN\05_export\Avoidance KMZs\SHP"
+outputBuffer = os.path.join(output_buffer_folder, f"Seg{Subsegment}" + "_AvoidanceBuffer.shp")
+
+# Parse comma-separated selection values safely
+selection_values = [
+    v.strip() for v in AvoidanceAreaNumbers.split(",") if v.strip()
+]
+
+# Where clause builder for buffering
+FIELD_NAME = "AvoidanceAreaNumber"
+def build_where_clause(layer, values):
+    fields = {f.name: f.type for f in arcpy.ListFields(layer)}
+    field_type = fields[FIELD_NAME]
+
+    field_delimited = arcpy.AddFieldDelimiters(layer, FIELD_NAME)
+
+    if field_type == "String":
+        values_sql = ",".join(f"'{v}'" for v in values)
+    else:
+        values_sql = ",".join(values)
+
+    return f"{field_delimited} IN ({values_sql})"
+
+# Select + Buffer ONLY the Buffer Input layer
+where_clause = build_where_clause(
+    buffer_input, selection_values
+)
+
+# Create a feature layer view that guarantees selections persist
+buffer_layer_view = arcpy.management.MakeFeatureLayer(
+    buffer_input,
+    "buffer_layer_view"
+)[0]
+
+# Apply the selection to the VIEW
+arcpy.management.SelectLayerByAttribute(
+    buffer_layer_view,
+    "NEW_SELECTION",
+    where_clause
+)
+
+# HARD STOP if selection failed
+if not arcpy.Describe(buffer_layer_view).FIDSet:
+    raise arcpy.ExecuteError(
+        "Selection returned zero features. Buffer aborted."
+    )
+
+arcpy.analysis.Buffer(
+    in_features= buffer_layer_view,
+    out_feature_class= outputBuffer,
+    buffer_distance_or_field= BufferDistance,
+    line_side="FULL",
+    line_end_type="ROUND",
+    dissolve_option="ALL",
+    dissolve_field=None,
+    method="GEODESIC"
+)
+
+buffer_layer = m.addDataFromPath(outputBuffer)
+
+### Further lines of code to be further developed, still not reading layers with the "name" item attributed to it
+
+# This changes the symbology of the avoidance buffer layer
+#arcpy.management.ApplySymbologyFromLayer(
+#    in_layer=buffer_layer, 
+#    in_symbology_layer=BufferSymbology
+#)
+
+# Changes display name of certain layers
+#mapBuffer = m.listLayers(f"Seg{Subsegment}_AvoidanceBuffer")
+#mapBuffer.name = "Avoidance Buffer"
+
+# Set display field
+#AvoidanceAreas = m.listLayers(f"Seg{Subsegment}_AvoidanceAreas")
+#AvoidanceAreas.displayField = "AvoidanceAreaNumber"
+
+# Set content pane name?
+#AvoidanceAreas.name = "Avoidance Areas"
